@@ -1,0 +1,19 @@
+services:
+    db:
+        image: mobilitydb/mobilitydb:16-3.5-1.2
+        container_name: fridges_db
+        restart: unless-stopped
+
+        environment:
+          POSTGRES_DB: fridges
+          POSTGRES_USER: fridges_user
+          POSTGRES_PASSWORD: ${DB_PASSWORD}
+
+        ports:
+          - "127.0.0.1:5433:5432"
+
+        volumes:
+          - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:

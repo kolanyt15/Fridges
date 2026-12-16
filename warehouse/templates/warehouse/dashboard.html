@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ColdChain — Мониторинг холодовой цепи</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            color: #1e293b;
+        }
+
+        header {
+            background: #0f172a;
+            color: white;
+            padding: 20px 32px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        header h2 {
+            margin: 0;
+        }
+
+        header a {
+            color: #cbd5e1;
+            text-decoration: none;
+        }
+
+        main {
+            max-width: 1400px;
+            margin: auto;
+            padding: 30px;
+        }
+
+        .fridge-grid {
+            display: grid;
+            grid-template-columns:
+                repeat(auto-fill, minmax(190px, 1fr));
+            gap: 20px;
+            margin-top: 25px;
+        }
+
+        .fridge-card {
+            --status-color: #94a3b8;
+            position: relative;
+            background: white;
+            border: 2px solid var(--status-color);
+            border-radius: 14px;
+            padding: 24px 12px;
+            text-align: center;
+            color: var(--status-color);
+            cursor: default;
+        }
+
+        .fridge-card svg {
+            width: 90px;
+            height: 125px;
+        }
+
+        .fridge-name {
+            color: #1e293b;
+            font-weight: bold;
+            margin-top: 12px;
+            overflow-wrap: anywhere;
+        }
+
+        .temperature {
+            font-size: 24px;
+            font-weight: bold;
+            margin: 8px 0;
+        }
+
+        .normal   { --status-color: #16a34a; }
+        .warning  { --status-color: #d97706; }
+        .alarm    { --status-color: #dc2626; }
+        .offline  { --status-color: #64748b; }
+        .disabled { --status-color: #334155; }
+
+        .tooltip {
+            display: none;
+            position: absolute;
+            top: 85%;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 240px;
+            padding: 16px;
+            background: #0f172a;
+            color: white;
+            text-align: left;
+            font-size: 13px;
+            line-height: 1.8;
+            border-radius: 10px;
+            box-shadow: 0 6px 20px #0003;
+            z-index: 20;
+        }
+
+        .fridge-card:hover .tooltip,
+        .fridge-card:focus .tooltip,
+        .fridge-card:focus-within .tooltip {
+            display: block;
+        }
+
+        #connection-status {
+            color: #64748b;
+            font-size: 14px;
+        }
+
+        .stale .fridge-card {
+            opacity: 0.55;
+        }
+    .fridge-card {
+    cursor: pointer;
+    }
+
+    .fridge-card.selected {
+        outline: 3px solid #0ea5e9;
+        outline-offset: 3px;
+    }
+
+    .panel {
+        background: white;
+        padding: 24px;
+        border-radius: 14px;
+        margin-top: 30px;
+    }
+
+    .chart-container {
+        position: relative;
+        height: 320px;
+    }
+
+    .table-container {
+        overflow-x: auto;
+    }
+
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+    }
+
+    th, td {
+        padding: 14px;
+        border-bottom: 1px solid #e2e8f0;
+        text-align: left;
+    }
+
+    th {
+        background: #f8fafc;
+    }
+
+    .incident-active {
+        color: #dc2626;
+        font-weight: bold;
+    }
+
+    .incident-recovered {
+        color: #d97706;
+    }
+
+    .incident-resolved {
+        color: #16a34a;
+    }
+
+    .chart-controls {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 20px;
+    }
+
+    .chart-controls select {
+        padding: 10px 16px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background: #f8fafc;
+        color: #334155;
+        font-size: 14px;
+        cursor: pointer;
+    }
+
+    .chart-container {
+        height: 300px;
+    }
+    .chart-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 24px;
+        margin: 12px 0;
+        font-size: 13px;
+        color: #475569;
+    }
+
+    .chart-legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+    }
+
+    .legend-swatch {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+    }
+
+    .legend-swatch.range {
+        width: 20px;
+        border-radius: 2px;
+        background: rgba(22, 163, 74, 0.12);
+        border: 1px solid #16a34a;
+    }
+
+    .normal-point { background: #16a34a; }
+    .risk-point { background: #d97706; }
+    .bad-point { background: #dc2626; }
+    .legend-swatch.risk-range {
+        width: 20px;
+        border-radius: 2px;
+        background: rgba(245, 158, 11, 0.22);
+        border: 1px solid #d97706;
+    }
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+
+<body>
+
+<header>
+    <h2>ColdChain</h2>
+    <a href="/admin/">Администрирование</a>
+</header>
+
+<main>
+    <h1>Мониторинг условий хранения</h1>
+
+    <p id="connection-status">Загрузка данных...</p>
+
+    <div class="fridge-grid" id="fridge-grid"></div>
+    <section class="panel">
+    <h2 id="chart-title">
+        История температуры
+    </h2>
+
+    <p id="chart-info">
+        Выберите холодильник
+    </p>
+    <div class="chart-controls">
+    <select id="history-period">
+        <option value="1">Последний час</option>
+        <option value="24" selected>Последние 24 часа</option>
+        <option value="168">Последние 7 дней</option>
+        <option value="all">Вся доступная история</option>
+    </select>
+    </div>
+    <div class="chart-container">
+        <canvas id="temperature-chart"></canvas>
+    </div>
+
+    <div class="chart-legend">
+        <span><i class="legend-swatch range"></i>Безопасная часть диапазона</span>
+        <span><i class="legend-swatch normal-point"></i>В норме</span>
+        <span><i class="legend-swatch risk-range"></i>Зона риска (до 0,2 °C от границы)</span>
+        <span><i class="legend-swatch risk-point"></i>Измерение в зоне риска</span>
+        <span><i class="legend-swatch bad-point"></i>Вне нормы</span>
+    </div>
+    <small>
+        Последовательность сохранённых изменений; расстояния между точками
+        не пропорциональны времени. Оценка по текущему допустимому диапазону.
+    </small>
+</section>
+
+<section class="panel">
+    <h2>Журнал инцидентов</h2>
+
+    <p id="incidents-info"></p>
+
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>Холодильник</th>
+                    <th>Причина</th>
+                    <th>Температура</th>
+                    <th>Начало тревоги</th>
+                    <th>Восстановление</th>
+                    <th>Статус</th>
+                </tr>
+            </thead>
+
+            <tbody id="incidents-body"></tbody>
+        </table>
+    </div>
+</section>
+</main>
+
+<script>
+    const statusNames = {
+        normal: "Норма",
+        warning: "Отклонение",
+        alarm: "Авария",
+        offline: "Нет связи",
+        disabled: "Отключён"
+    };
+
+    const fridgeIcon = `
+        <svg viewBox="0 0 100 135">
+
+            <rect x="17" y="5" width="66" height="122"
+                  rx="4" fill="currentColor"
+                  fill-opacity="0.08"
+                  stroke="currentColor" stroke-width="2"/>
+
+            <rect x="22" y="10" width="56" height="17"
+                  rx="2" fill="currentColor"
+                  fill-opacity="0.18"/>
+
+            <circle cx="28" cy="18.5" r="3"
+                    fill="currentColor"/>
+
+            <rect x="38" y="13" width="30" height="11"
+                  rx="2" fill="#1e293b"/>
+
+            <path d="M44 18.5 H62"
+                  stroke="currentColor"
+                  stroke-width="2"/>
+
+            <rect x="22" y="32" width="56" height="77"
+                  rx="2" fill="currentColor"
+                  fill-opacity="0.05"
+                  stroke="currentColor"/>
+
+            ${[45, 66, 87].map(y => `
+                ${[29, 42, 55].map(x => `
+                    <rect x="${x}" y="${y - 7}"
+                          width="9" height="13" rx="1"
+                          fill="currentColor"
+                          fill-opacity="0.2"
+                          stroke="currentColor"
+                          stroke-opacity="0.6"/>
+                `).join("")}
+
+                <line x1="25" x2="75"
+                      y1="${y + 7}" y2="${y + 7}"
+                      stroke="currentColor"/>
+            `).join("")}
+
+            <rect x="72" y="56" width="3" height="20"
+                  rx="1.5" fill="currentColor"/>
+
+            ${[29, 34, 39, 44, 49, 54, 59, 64, 69].map(x => `
+                <line x1="${x}" x2="${x}"
+                      y1="115" y2="121"
+                      stroke="currentColor" stroke-width="2"/>
+            `).join("")}
+
+            <rect x="22" y="127" width="9" height="4"
+                  rx="1" fill="#64748b"/>
+
+            <rect x="69" y="127" width="9" height="4"
+                  rx="1" fill="#64748b"/>
+
+        </svg>
+    `;
+
+
+    const grid = document.getElementById("fridge-grid");
+
+    const connectionStatus =
+        document.getElementById("connection-status");
+
+    const cards = new Map();
+
+    function formatDate(value) {
+        if (!value) {
+            return "Нет данных";
+        }
+
+        return new Date(value).toLocaleString("ru-RU");
+    }
+
+    function createCard(id) {
+        const card = document.createElement("div");
+
+        card.tabIndex = 0;
+        card.addEventListener("click", () => selectFridge(id));
+
+        card.addEventListener("keydown", event => {
+            if (event.key === "Enter") {
+                selectFridge(id);
+            }
+        });
+
+        card.innerHTML = `
+            ${fridgeIcon}
+            <div class="fridge-name"></div>
+            <div class="temperature"></div>
+            <div class="status"></div>
+            <div class="tooltip"></div>
+        `;
+
+        grid.appendChild(card);
+        cards.set(id, card);
+
+        return card;
+    }
+
+    function updateCard(fridge) {
+
+        const card = cards.get(fridge.id)
+            || createCard(fridge.id);
+
+        const state = Object.hasOwn(
+            statusNames, fridge.status
+        ) ? fridge.status : "offline";
+
+        card.className = "fridge-card " + state;
+        card.dataset.minTemp = fridge.min_temp;
+        card.dataset.maxTemp = fridge.max_temp;
+        card.classList.toggle(
+            "selected",
+            fridge.id === selectedFridgeId
+        );
+
+        const temperature =
+            fridge.temperature == null
+                ? "Нет данных"
+                : fridge.temperature.toFixed(1) + " °C";
+
+        const humidity =
+            fridge.humidity == null
+                ? "Нет данных"
+                : fridge.humidity + "%";
+
+        let door = "Нет данных";
+
+        if (fridge.is_door_closed === true) {
+            door = "Закрыта";
+        } else if (fridge.is_door_closed === false) {
+            door = "Открыта";
+        }
+
+        card.querySelector(".fridge-name").textContent =
+            fridge.name;
+
+        card.querySelector(".temperature").textContent =
+            temperature;
+
+        card.querySelector(".status").textContent =
+            statusNames[state];
+
+        const tooltip = card.querySelector(".tooltip");
+
+        const rows = [
+            "Холодильник: " + fridge.name,
+            "Последняя температура: " + temperature,
+            "Последняя влажность: " + humidity,
+            "Последнее состояние двери: " + door,
+            "Норма: " + fridge.min_temp +
+                " … " + fridge.max_temp + " °C",
+            "Последний пакет: " +
+                formatDate(fridge.last_seen_at),
+            "Состояние: " + statusNames[state]
+        ];
+
+        tooltip.replaceChildren();
+
+        for (const text of rows) {
+            const line = document.createElement("div");
+            line.textContent = text;
+            tooltip.appendChild(line);
+        }
+    }
+
+    async function loadRefrigerators() {
+        try {
+            const response = await fetch(
+                "/api/refrigerators/",
+                {cache: "no-store"}
+            );
+
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status);
+            }
+
+            const refrigerators = await response.json();
+
+            const ids = new Set(
+                refrigerators.map(fridge => fridge.id)
+            );
+
+            refrigerators.forEach(updateCard);
+
+            for (const [id, card] of cards) {
+                if (!ids.has(id)) {
+                    card.remove();
+                    cards.delete(id);
+                }
+            }
+
+            grid.classList.remove("stale");
+
+            connectionStatus.textContent =
+                "Холодильников: " + refrigerators.length +
+                " | Обновлено: " +
+                new Date().toLocaleTimeString("ru-RU");
+
+        } catch (error) {
+            grid.classList.add("stale");
+
+            connectionStatus.textContent =
+                "Ошибка связи с сервером. " +
+                "Показания могут быть устаревшими.";
+
+            console.error(error);
+        }
+    }
+
+
+let selectedFridgeId = null;
+let temperatureChart = null;
+let historyRequest = 0;
+
+// Запас до температурной границы только для визуального предупреждения.
+const RISK_MARGIN = 0.2;
+
+function getRiskMargin(lower, upper) {
+    return Math.min(RISK_MARGIN, (upper - lower) / 2);
+}
+
+function classifyTemperature(value, lower, upper) {
+    if (!Number.isFinite(lower) || !Number.isFinite(upper) || lower > upper) {
+        return "unknown";
+    }
+    if (value < lower || value > upper) {
+        return "outside";
+    }
+    const margin = getRiskMargin(lower, upper);
+    const epsilon = 1e-9; // Защита от погрешности Float.
+    if (value - lower <= margin + epsilon ||
+        upper - value <= margin + epsilon) {
+        return "risk";
+    }
+    return "normal";
+}
+
+const temperatureColors = {
+    normal: "#16a34a",
+    risk: "#d97706",
+    outside: "#dc2626",
+    unknown: "#0284c7"
+};
+
+// Рисуем допустимый диапазон на всю ширину графика,
+// даже если сохранено только одно измерение.
+const temperatureRangePlugin = {
+    id: "temperatureRange",
+
+    beforeDatasetsDraw(chart, args, options) {
+        const {ctx, chartArea, scales} = chart;
+        const {lower, upper} = options;
+
+        if (!chartArea || !Number.isFinite(lower) ||
+            !Number.isFinite(upper) || lower > upper) {
+            return;
+        }
+
+        const top = scales.y.getPixelForValue(upper);
+        const bottom = scales.y.getPixelForValue(lower);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(chartArea.left, chartArea.top,
+            chartArea.right - chartArea.left,
+            chartArea.bottom - chartArea.top);
+        ctx.clip();
+
+        const margin = getRiskMargin(lower, upper);
+        const innerTop = scales.y.getPixelForValue(upper - margin);
+        const innerBottom = scales.y.getPixelForValue(lower + margin);
+        const width = chartArea.right - chartArea.left;
+
+        // Зелёная область между предупредительными полосами.
+        ctx.fillStyle = "rgba(22, 163, 74, 0.12)";
+        ctx.fillRect(chartArea.left, innerTop, width,
+            Math.max(0, innerBottom - innerTop));
+
+        // Жёлтые полосы внутри допустимых границ.
+        ctx.fillStyle = "rgba(245, 158, 11, 0.22)";
+        ctx.fillRect(chartArea.left, top, width, Math.max(0, innerTop - top));
+        ctx.fillRect(chartArea.left, innerBottom, width,
+            Math.max(0, bottom - innerBottom));
+
+        ctx.strokeStyle = "#16a34a";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 4]);
+
+        for (const y of [top, bottom]) {
+            ctx.beginPath();
+            ctx.moveTo(chartArea.left, y);
+            ctx.lineTo(chartArea.right, y);
+            ctx.stroke();
+        }
+
+        ctx.restore();
+    }
+};
+
+function clearTemperatureChart() {
+    if (temperatureChart) {
+        temperatureChart.destroy();
+        temperatureChart = null;
+    }
+}
+
+async function selectFridge(id) {
+    if (selectedFridgeId !== id) {
+        clearTemperatureChart();
+        document.getElementById("chart-info").textContent =
+            "Загрузка истории...";
+    }
+
+    selectedFridgeId = id;
+
+    for (const [cardId, card] of cards) {
+        card.classList.toggle(
+            "selected",
+            cardId === id
+        );
+    }
+
+    await loadHistory();
+}
+
+
+
+async function loadHistory() {
+    const id = selectedFridgeId;
+    const requestId = ++historyRequest;
+
+    if (id === null || !cards.has(id)) {
+        return;
+    }
+
+    const name = cards.get(id)
+        .querySelector(".fridge-name").textContent;
+
+    const chartInfo =
+        document.getElementById("chart-info");
+
+    const period =
+        document.getElementById("history-period").value;
+
+    document.getElementById("chart-title").textContent =
+        "История температуры – " + name;
+
+    try {
+        const response = await fetch(
+            `/api/refrigerators/${id}/history/`,
+            {cache: "no-store"}
+        );
+
+        if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+        }
+
+        const logs = await response.json();
+
+        if (requestId !== historyRequest) {
+            return;
+        }
+
+        const cutoff = period === "all"
+            ? 0
+            : Date.now() - Number(period) * 3600000;
+
+        const filtered = logs.filter(log =>
+            new Date(log.recorded_at).getTime() >= cutoff
+        );
+
+        const labels = filtered.map(log => log.recorded_at);
+        const values = filtered.map(log => log.temperature);
+
+        const minTemp = Number(cards.get(id).dataset.minTemp);
+        const maxTemp = Number(cards.get(id).dataset.maxTemp);
+        const validRange = Number.isFinite(minTemp)
+            && Number.isFinite(maxTemp) && minTemp <= maxTemp;
+
+        const states = values.map(t =>
+            classifyTemperature(t, minTemp, maxTemp)
+        );
+
+        const scaleValues = validRange
+            ? [minTemp, maxTemp, ...values]
+            : values;
+
+        const minY = scaleValues.length
+            ? Math.floor(Math.min(...scaleValues) - 1)
+            : 0;
+        const maxY = scaleValues.length
+            ? Math.ceil(Math.max(...scaleValues) + 1)
+            : 10;
+
+        const rangeOptions = {
+            lower: validRange ? minTemp : null,
+            upper: validRange ? maxTemp : null
+        };
+
+        const datasets = [{
+            label: "Температура",
+            data: values,
+            borderColor: "#0284c7",
+            borderWidth: 2,
+            borderDash: [4, 3],
+            pointBackgroundColor: states.map(state => temperatureColors[state]),
+            pointRadius: states.map(state =>
+                state === "outside" || state === "risk" ? 5 : 4
+            ),
+            pointBorderColor: "#ffffff",
+            pointBorderWidth: 1.5,
+            pointHoverRadius: 7,
+            tension: 0,
+            fill: false
+        }];
+
+        if (!temperatureChart) {
+            const canvas =
+                document.getElementById("temperature-chart");
+
+            temperatureChart = new Chart(canvas, {
+                type: "line",
+
+                data: {
+                    labels: labels,
+                    datasets: datasets
+                },
+
+                plugins: [temperatureRangePlugin],
+
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: false,
+
+                    interaction: {
+                        mode: "nearest",
+                        intersect: false
+                    },
+
+                    plugins: {
+                        temperatureRange: rangeOptions,
+                        legend: {
+                            display: false
+                        },
+
+                        tooltip: {
+                            backgroundColor: "#0f172a",
+                            padding: 12,
+                            displayColors: false,
+
+                            callbacks: {
+                                title: items =>
+                                    formatDate(items[0].label),
+
+                                label: item => {
+                                    const value = item.parsed.y;
+                                    const range = item.chart.options.plugins.temperatureRange;
+                                    const state = classifyTemperature(
+                                        value, range.lower, range.upper
+                                    );
+                                    const labels = {
+                                        normal: "В норме",
+                                        risk: "Зона риска — близко к границе",
+                                        outside: "Вне нормы",
+                                        unknown: "Границы неизвестны"
+                                    };
+                                    return value.toFixed(1) + " °C — " + labels[state];
+                                }
+                            }
+                        }
+                    },
+
+                    scales: {
+                        x: {
+                            type: "category",
+                            offset: true,
+
+                            grid: {
+                                display: false
+                            },
+
+                            ticks: {
+                                autoSkip: true,
+                                maxTicksLimit: 7,
+                                maxRotation: 0,
+                                color: "#64748b",
+
+                                callback: function(value) {
+                                    const date = new Date(
+                                        this.getLabelForValue(value)
+                                    );
+
+                                    return [
+                                        date.toLocaleDateString(
+                                            "ru-RU",
+                                            {
+                                                day: "2-digit",
+                                                month: "2-digit"
+                                            }
+                                        ),
+                                        date.toLocaleTimeString(
+                                            "ru-RU",
+                                            {
+                                                hour: "2-digit",
+                                                minute: "2-digit"
+                                            }
+                                        )
+                                    ];
+                                }
+                            }
+                        },
+
+                        y: {
+                            min: minY,
+                            max: maxY,
+
+                            grid: {
+                                color: "#e2e8f0"
+                            },
+
+                            border: {
+                                display: false
+                            },
+
+                            ticks: {
+                                maxTicksLimit: 8,
+                                color: "#64748b",
+
+                                callback: value =>
+                                    Number(value.toFixed(1)) + " °C"
+                            }
+                        }
+                    }
+                }
+            });
+
+        } else {
+            temperatureChart.data.labels = labels;
+            temperatureChart.data.datasets = datasets;
+
+            temperatureChart.options.scales.y.min = minY;
+            temperatureChart.options.scales.y.max = maxY;
+            temperatureChart.options.plugins.temperatureRange = rangeOptions;
+
+            temperatureChart.update("none");
+        }
+
+        const rangeText = validRange
+            ? " | Норма: " + minTemp + " … " + maxTemp + " °C"
+            : " | Допустимый диапазон неизвестен";
+
+        chartInfo.textContent = (filtered.length
+            ? "Сохранённых измерений: " + filtered.length
+                + (validRange ? " | В зоне риска: "
+                    + states.filter(state => state === "risk").length
+                    + " | Вне нормы: "
+                    + states.filter(state => state === "outside").length : "")
+            : "За выбранный период записей нет") + rangeText;
+
+    } catch (error) {
+        if (requestId !== historyRequest) {
+            return;
+        }
+
+        clearTemperatureChart();
+
+        chartInfo.textContent = "Ошибка загрузки истории";
+        console.error(error);
+    }
+}
+
+
+
+async function loadIncidents() {
+    const tbody =
+        document.getElementById("incidents-body");
+
+    const info =
+        document.getElementById("incidents-info");
+
+    const labels = {
+        active: "Активен",
+        recovered: "Восстановлен",
+        resolved: "Решён"
+    };
+
+    try {
+        const response = await fetch(
+            "/api/incidents/",
+            {cache: "no-store"}
+        );
+
+        if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+        }
+
+        const incidents = await response.json();
+
+        tbody.replaceChildren();
+
+        for (const incident of incidents) {
+            const row = document.createElement("tr");
+
+            const values = [
+                incident.refrigerator_name,
+                incident.reason,
+                incident.temperature + " °C",
+                formatDate(incident.created_at),
+                formatDate(incident.recovered_at),
+                labels[incident.status] || "Неизвестно"
+            ];
+
+            values.forEach((value, index) => {
+                const cell =
+                    document.createElement("td");
+
+                cell.textContent = value;
+
+                if (index === 5) {
+                    cell.className =
+                        "incident-" + incident.status;
+                }
+
+                row.appendChild(cell);
+            });
+
+            tbody.appendChild(row);
+        }
+
+        info.textContent = incidents.length
+            ? "Инцидентов: " + incidents.length
+            : "Инциденты отсутствуют";
+
+    } catch (error) {
+        info.textContent =
+            "Ошибка обновления журнала. Данные могут быть устаревшими.";
+
+        console.error(error);
+    }
+}
+
+
+    async function refresh() {
+        await loadRefrigerators();
+
+        if (!cards.has(selectedFridgeId)) {
+            selectedFridgeId = cards.size
+                ? cards.keys().next().value
+                : null;
+
+            if (selectedFridgeId !== null) {
+                await selectFridge(selectedFridgeId);
+            } else {
+                historyRequest++;
+
+                clearTemperatureChart();
+
+                document.getElementById("chart-title")
+                    .textContent = "История температуры";
+
+                document.getElementById("chart-info")
+                    .textContent = "Нет холодильников";
+            }
+        } else {
+            await loadHistory();
+        }
+
+        await loadIncidents();
+
+        setTimeout(refresh, 5000);
+    }
+    document.getElementById("history-period")
+    .addEventListener("change", loadHistory);
+
+    refresh();
+
+</script>
+
+</body>
+</html>

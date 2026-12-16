@@ -19,6 +19,11 @@ class Refrigerator(models.Model):
     # Обновляется при каждом сигнале с платы
     last_seen_at = models.DateTimeField(null=True,blank=True,verbose_name="Последний сигнал от датчика")
 
+    current_temperature = models.FloatField(null=True,blank=True,verbose_name="Текущая температура (°C)")
+    current_humidity = models.FloatField(null=True,blank=True,verbose_name="Текущая влажность (%)")
+    is_door_closed = models.BooleanField(null=True,blank=True,verbose_name="Дверца закрыта")
+    bad_since = models.DateTimeField(null=True,blank=True,verbose_name="Начало нарушения")
+
     def __str__(self):
         return f"{self.name} ({self.min_temp}..{self.max_temp}°C)"
 
@@ -54,9 +59,16 @@ class Incident(models.Model):
     temperature = models.FloatField(verbose_name="Температура при сбое (°C)")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Время фиксации")
     is_resolved = models.BooleanField(default=False, verbose_name="Проблема решена")
+    recovered_at = models.DateTimeField(null=True,blank=True,verbose_name="Время восстановления")
 
     def __str__(self):
-        status = "Решён" if self.is_resolved else "АКТИВЕН"
+        if self.is_resolved:
+            status = "Решён"
+        elif self.recovered_at is not None:
+            status = "Восстановлен"
+        else:
+            status = "АКТИВЕН"
+
         return f"[{status}] {self.refrigerator.name} — {self.reason}"
 
 

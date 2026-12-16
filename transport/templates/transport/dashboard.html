@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ColdChain — Транспорт</title>
+
+    <link rel="stylesheet"
+          href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            color: #1e293b;
+        }
+
+        header {
+            background: #0f172a;
+            color: white;
+            padding: 20px 32px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        header nav {
+            display: flex;
+            align-items: center;
+            gap: 24px;
+        }
+        header h2 {
+            margin: 0;
+        }
+
+        nav {
+            display: flex;
+            gap: 24px;
+        }
+
+        nav a {
+            color: #cbd5e1;
+            text-decoration: none;
+        }
+
+        main {
+            padding: 30px;
+            max-width: 1600px;
+            margin: auto;
+        }
+
+        .workspace {
+            display: grid;
+            grid-template-columns: 300px 1fr;
+            gap: 20px;
+        }
+
+        .sidebar {
+            background: white;
+            border-radius: 12px;
+            padding: 16px;
+            max-height: 650px;
+            overflow-y: auto;
+        }
+
+        #map {
+            height: 650px;
+            border-radius: 12px;
+            border: 1px solid #e2e8f0;
+        }
+
+        .vehicle-card {
+            padding: 16px;
+            border: 1px solid #e2e8f0;
+            border-left: 4px solid var(--status-color);
+            border-radius: 8px;
+            margin-bottom: 12px;
+            cursor: pointer;
+            background: #ffffff;
+        }
+
+        .vehicle-card:hover {
+            background: #f8fafc;
+        }
+
+        .vehicle-card h3 {
+            margin: 0 0 8px;
+            font-size: 16px;
+        }
+
+        .vehicle-card p {
+            margin: 7px 0;
+            font-size: 13px;
+            color: #64748b;
+        }
+
+        .vehicle-card .temperature {
+            font-size: 23px;
+            color: var(--status-color);
+            font-weight: bold;
+        }
+
+        .truck-marker {
+            width: 54px;
+            height: 54px;
+            background: white;
+            border: 2px solid var(--status-color);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 3px 8px #0003;
+        }
+
+        .truck-marker.stale {
+            border-style: dashed;
+            opacity: 0.85;
+        }
+
+        .truck-marker svg {
+            width: 40px;
+            height: 32px;
+        }
+
+        #update-info {
+            color: #64748b;
+            font-size: 14px;
+        }
+
+        @media (max-width: 800px) {
+            .workspace {
+                grid-template-columns: 1fr;
+            }
+
+            #map {
+                height: 500px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<header>
+    <h2>ColdChain</h2>
+
+    <nav>
+        <a href="/dashboard/">Хранение</a>
+        <a href="/transport/">Транспорт</a>
+        <a href="/admin/">Администрирование</a>
+    </nav>
+</header>
+
+<main>
+    <h1>Мониторинг транспорта</h1>
+    <p id="update-info">Загрузка данных...</p>
+    <p id="route-info"></p>
+    <div class="workspace">
+        <aside class="sidebar">
+            <h2>Грузовики</h2>
+            <div id="vehicle-list"></div>
+        </aside>
+
+        <div id="map"></div>
+    </div>
+</main>
+
+<script>
+    const map = L.map("map").setView(
+        [53.9006, 27.5590], 7
+    );
+
+    L.tileLayer(
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            maxZoom: 19
+        }
+    ).addTo(map);
+
+    let testPoint = null;
+
+    map.on("click", function (event) {
+        const data = {
+            token: "truck_001",
+            latitude: Number(event.latlng.lat.toFixed(6)),
+            longitude: Number(event.latlng.lng.toFixed(6))
+        };
+
+        if (testPoint) {
+            map.removeLayer(testPoint);
+        }
+
+        testPoint = L.circleMarker(event.latlng, {
+            radius: 7,
+            color: "#d97706",
+            fillOpacity: 0.8
+        }).addTo(map);
+
+        const textarea = document.createElement("textarea");
+
+        textarea.value = JSON.stringify(data, null, 4);
+        textarea.rows = 7;
+        textarea.cols = 25;
+        textarea.readOnly = true;
+
+        L.DomEvent.disableClickPropagation(textarea);
+
+        testPoint.bindPopup(textarea).openPopup();
+    });
+
+    const statuses = {
+        normal: {name: "Норма", color: "#16a34a"},
+        warning: {name: "Отклонение", color: "#d97706"},
+        alarm: {name: "Авария", color: "#dc2626"},
+        offline: {name: "Нет связи", color: "#94a3b8"},
+        disabled: {name: "Отключён", color: "#334155"}
+    };
+
+    const markers = new Map();
+
+    let initialPositionSet = false;
+
+    function getStatus(vehicle) {
+        return statuses[vehicle.status] || statuses.offline;
+    }
+
+    function getTemperature(vehicle) {
+        return vehicle.temperature == null
+            ? "Нет данных"
+            : Number(vehicle.temperature).toFixed(1) + " °C";
+    }
+
+    function getGPSStatus(vehicle) {
+        if (vehicle.latitude == null || vehicle.longitude == null) {
+            return "GPS: нет данных";
+        }
+
+        return vehicle.gps_online
+            ? "GPS: на связи"
+            : "GPS: данные устарели";
+    }
+
+    function createTruckIcon(vehicle) {
+        const color = getStatus(vehicle).color;
+
+        return L.divIcon({
+            className: "",
+            html: `
+                <div class="truck-marker ${vehicle.gps_online ? "" : "stale"}"
+                     style="--status-color: ${color}">
+
+                    <svg viewBox="0 0 64 44">
+                        <rect x="3" y="5" width="38" height="28"
+                              rx="3" fill="${color}"/>
+
+                        <path d="M43 14H52L62 25V33H43Z"
+                              fill="#334155"/>
+
+                        <path d="M46 17H51L57 24H46Z"
+                              fill="#cbd5e1"/>
+
+                        <path d="M22 11V27 M15 15L29 23 M15 23L29 15"
+                              stroke="white"
+                              stroke-width="2"
+                              stroke-linecap="round"/>
+
+                        <circle cx="13" cy="34" r="6"
+                                fill="#1e293b"
+                                stroke="white" stroke-width="1.5"/>
+
+                        <circle cx="51" cy="34" r="6"
+                                fill="#1e293b"
+                                stroke="white" stroke-width="1.5"/>
+                    </svg>
+
+                </div>
+            `,
+            iconSize: [54, 54],
+            iconAnchor: [27, 27],
+            popupAnchor: [0, -27]
+        });
+    }
+
+    function addText(parent, tag, value) {
+        const element = document.createElement(tag);
+        element.textContent = value;
+        parent.appendChild(element);
+        return element;
+    }
+
+    function createPopup(vehicle) {
+        const popup = document.createElement("div");
+
+        addText(popup, "strong", vehicle.name);
+        addText(popup, "p", vehicle.registration_number);
+
+        addText(popup, "p",
+            "Температура: " + getTemperature(vehicle));
+
+        addText(popup, "p",
+            "Холодильник: " + getStatus(vehicle).name);
+
+        addText(popup, "p", getGPSStatus(vehicle));
+
+        addText(popup, "p",
+            vehicle.trip_id !== null
+                ? vehicle.origin + " → " + vehicle.destination
+                : "Нет активного рейса");
+
+        addText(popup, "p",
+            "Последние координаты: " +
+            new Date(vehicle.gps_last_seen_at)
+                .toLocaleString("ru-RU"));
+
+        return popup;
+    }
+
+    function updateMarker(vehicle) {
+        if (vehicle.latitude == null ||
+            vehicle.longitude == null) {
+
+            if (markers.has(vehicle.id)) {
+                markers.get(vehicle.id).remove();
+                markers.delete(vehicle.id);
+            }
+
+            return;
+        }
+
+        const position = [
+            vehicle.latitude,
+            vehicle.longitude
+        ];
+
+        let marker = markers.get(vehicle.id);
+
+        if (!marker) {
+            marker = L.marker(position, {
+                icon: createTruckIcon(vehicle)
+            }).addTo(map);
+
+            marker.bindPopup(createPopup(vehicle));
+
+            markers.set(vehicle.id, marker);
+        } else {
+            marker.setLatLng(position);
+            marker.setIcon(createTruckIcon(vehicle));
+            marker.setPopupContent(createPopup(vehicle));
+        }
+    }
+
+    function renderVehicles(vehicles) {
+        const list = document.getElementById("vehicle-list");
+        list.replaceChildren();
+
+        if (!vehicles.length) {
+            addText(list, "p", "Грузовики отсутствуют");
+        }
+
+        for (const vehicle of vehicles) {
+            const status = getStatus(vehicle);
+
+            const card = document.createElement("div");
+            card.className = "vehicle-card";
+
+            card.style.setProperty(
+                "--status-color", status.color
+            );
+
+            addText(card, "h3", vehicle.name);
+            addText(card, "p", vehicle.registration_number);
+
+            addText(card, "div", getTemperature(vehicle))
+                .className = "temperature";
+
+            addText(card, "p", "Холодильник: " + status.name);
+
+            addText(card, "p",
+                vehicle.trip_id !== null
+                    ? vehicle.origin + " → " + vehicle.destination
+                    : "Нет активного рейса");
+
+            addText(card, "p", getGPSStatus(vehicle));
+
+            card.addEventListener("click", () => {
+                selectedVehicleId = vehicle.id;
+
+                const marker = markers.get(vehicle.id);
+
+                if (marker) {
+                    map.setView(marker.getLatLng(), 12);
+                    marker.openPopup();
+                }
+
+                loadRoute(vehicle.trip_id);
+            });
+
+            list.appendChild(card);
+
+            updateMarker(vehicle);
+        }
+
+        const ids = new Set(vehicles.map(v => v.id));
+
+        for (const [id, marker] of markers) {
+            if (!ids.has(id)) {
+                marker.remove();
+                markers.delete(id);
+            }
+        }
+
+        if (!initialPositionSet && markers.size > 0) {
+            const positions = Array.from(
+                markers.values(),
+                marker => marker.getLatLng()
+            );
+
+            map.fitBounds(positions, {
+                padding: [40, 40],
+                maxZoom: 12
+            });
+
+            initialPositionSet = true;
+        }
+    }
+
+    let routeLayer = null;
+    let selectedVehicleId = null;
+    let routeRequestId = 0;
+    let displayedTripId = null;
+
+    async function loadRoute(tripId) {
+        const requestId = ++routeRequestId;
+        const info = document.getElementById("route-info");
+
+        if (displayedTripId !== tripId) {
+            if (routeLayer) {
+                map.removeLayer(routeLayer);
+                routeLayer = null;
+            }
+
+            displayedTripId = tripId;
+            info.textContent = tripId == null
+                ? ""
+                : "Загрузка маршрута...";
+        }
+
+        if (tripId == null) {
+            return;
+        }
+
+        try {
+            const response = await fetch(
+                `/api/transport/trips/${tripId}/trajectory/`,
+                {cache: "no-store"}
+            );
+
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status);
+            }
+
+            const data = await response.json();
+
+            if (requestId !== routeRequestId) {
+                return;
+            }
+
+            if (routeLayer) {
+                map.removeLayer(routeLayer);
+                routeLayer = null;
+            }
+
+            if (data.geometry) {
+                routeLayer = L.geoJSON(data.geometry, {
+                    style: {
+                        color: "#0284c7",
+                        weight: 4,
+                        opacity: 0.8
+                    },
+
+                    pointToLayer: (feature, latlng) =>
+                        L.circleMarker(latlng, {
+                            radius: 3,
+                            color: "#0284c7"
+                        })
+
+                }).addTo(map);
+
+                for (const incident of data.incidents || []) {
+                    if (incident.latitude == null ||
+                        incident.longitude == null) {
+                        continue;
+                    }
+
+                    const popup = document.createElement("div");
+
+                    addText(popup, "strong", "Температурный инцидент");
+
+                    addText(popup, "p",
+                        "Причина: " + incident.reason);
+
+                    addText(popup, "p",
+                        "Температура: " + incident.temperature + " °C");
+
+                    addText(popup, "p",
+                        "Время: " + new Date(incident.created_at)
+                            .toLocaleString("ru-RU"));
+
+                    const point = L.circleMarker(
+                        [incident.latitude, incident.longitude],
+                        {
+                            radius: 8,
+                            color: "#ffffff",
+                            weight: 2,
+                            fillColor: "#dc2626",
+                            fillOpacity: 1
+                        }
+                    );
+
+                    point.bindPopup(popup);
+                    point.addTo(routeLayer);
+                    point.bringToFront();
+                }
+            }
+
+            info.textContent =
+                "Пройдено приблизительно: " +
+                data.distance_km + " км | GPS-точек: " +
+                data.point_count;
+
+        } catch (error) {
+            if (requestId === routeRequestId) {
+                info.textContent = routeLayer
+                    ? "Ошибка обновления маршрута. Данные могут быть устаревшими."
+                    : "Ошибка загрузки маршрута";
+                console.error(error);
+            }
+        }
+    }
+
+    async function refresh() {
+        try {
+            const response = await fetch(
+                "/api/transport/vehicles/",
+                {cache: "no-store"}
+            );
+
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status);
+            }
+
+            const vehicles = await response.json();
+
+            renderVehicles(vehicles);
+            if (selectedVehicleId === null) {
+                const activeVehicle = vehicles.find(
+                    v => v.trip_id != null
+                );
+
+                if (activeVehicle) {
+                    selectedVehicleId = activeVehicle.id;
+                }
+            }
+            if (selectedVehicleId !== null) {
+                const selected = vehicles.find(
+                    v => v.id === selectedVehicleId
+                );
+
+                if (selected) {
+                    await loadRoute(selected.trip_id);
+                } else {
+                    selectedVehicleId = null;
+                    await loadRoute(null);
+                }
+            }
+
+            document.getElementById("update-info").textContent =
+                "Грузовиков: " + vehicles.length +
+                " | Обновлено: " +
+                new Date().toLocaleTimeString("ru-RU");
+
+        } catch (error) {
+            document.getElementById("update-info").textContent =
+                "Ошибка получения данных. Показания устарели.";
+
+            console.error(error);
+        }
+
+        setTimeout(refresh, 5000);
+    }
+
+    refresh();
+</script>
+
+</body>
+</html>

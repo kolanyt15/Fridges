@@ -25,6 +25,11 @@
             justify-content: space-between;
             align-items: center;
         }
+        header nav {
+            display: flex;
+            align-items: center;
+            gap: 24px;
+        }
 
         header h2 {
             margin: 0;
@@ -237,7 +242,12 @@
 
 <header>
     <h2>ColdChain</h2>
-    <a href="/admin/">Администрирование</a>
+
+    <nav>
+        <a href="/dashboard/">Хранение</a>
+        <a href="/transport/">Транспорт</a>
+        <a href="/admin/">Администрирование</a>
+    </nav>
 </header>
 
 <main>

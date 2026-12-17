@@ -1,4 +1,8 @@
+import math
+
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import F, Q
 
 
 class Refrigerator(models.Model):
@@ -23,6 +27,52 @@ class Refrigerator(models.Model):
     current_humidity = models.FloatField(null=True,blank=True,verbose_name="Текущая влажность (%)")
     is_door_closed = models.BooleanField(null=True,blank=True,verbose_name="Дверца закрыта")
     bad_since = models.DateTimeField(null=True,blank=True,verbose_name="Начало нарушения")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(min_temp__lte=F("max_temp")),
+                name="fridge_valid_temperature_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(temp_delta_threshold__gte=0),
+                name="fridge_nonnegative_delta",
+            ),
+            models.CheckConstraint(
+                condition=Q(current_humidity__isnull=True) |
+                          Q(current_humidity__gte=0, current_humidity__lte=100),
+                name="fridge_humidity_range",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        for field in ("min_temp", "max_temp", "temp_delta_threshold"):
+            value = getattr(self, field)
+            if value is not None:
+                try:
+                    valid = math.isfinite(value)
+                except (TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    errors[field] = "Значение должно быть конечным числом."
+        if (self.min_temp is not None and self.max_temp is not None
+                and "min_temp" not in errors and "max_temp" not in errors):
+            if self.min_temp > self.max_temp:
+                errors["max_temp"] = "Максимальная температура не может быть ниже минимальной."
+        if (self.temp_delta_threshold is not None and "temp_delta_threshold" not in errors
+                and self.temp_delta_threshold < 0):
+            errors["temp_delta_threshold"] = "Порог должен быть неотрицательным."
+        if self.current_humidity is not None:
+            try:
+                valid = 0 <= self.current_humidity <= 100
+            except TypeError:
+                valid = False
+            if not valid:
+                errors["current_humidity"] = "Влажность должна быть от 0 до 100 %."
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return f"{self.name} ({self.min_temp}..{self.max_temp}°C)"
@@ -62,12 +112,12 @@ class Incident(models.Model):
     recovered_at = models.DateTimeField(null=True,blank=True,verbose_name="Время восстановления")
 
     def __str__(self):
-        if self.is_resolved:
-            status = "Решён"
-        elif self.recovered_at is not None:
-            status = "Восстановлен"
-        else:
+        if self.recovered_at is None:
             status = "АКТИВЕН"
+        elif self.is_resolved:
+            status = "Решён"
+        else:
+            status = "Восстановлен"
 
         return f"[{status}] {self.refrigerator.name} — {self.reason}"
 
@@ -76,6 +126,11 @@ class Medication(models.Model):
     name= models.CharField(max_length=150,verbose_name="Название препарата")
     batch_number=models.CharField(max_length=50, verbose_name="Номер партии")
     expiration_date=models.DateField(verbose_name="Срок годности")
+    quantity = models.PositiveIntegerField(
+        null=True, blank=True,
+        verbose_name="Количество упаковок",
+        help_text="Оставьте пустым, если количество неизвестно.",
+    )
     refrigerator = models.ForeignKey(
         Refrigerator,
         on_delete=models.CASCADE,

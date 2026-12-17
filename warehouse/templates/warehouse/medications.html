@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ColdChain — Препараты</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: Arial, sans-serif; background: #f1f5f9; color: #1e293b; }
+        header { background: #0f172a; color: white; padding: 20px 32px; display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+        header h2 { margin: 0; }
+        nav { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+        nav a { color: #cbd5e1; text-decoration: none; }
+        nav a[aria-current] { color: white; font-weight: 600; }
+        .user-menu { display: flex; flex-direction: column; gap: 5px; padding-left: 24px; border-left: 1px solid #475569; }
+        .username { color: #fff; font-weight: 600; font-size: 15px; }
+        .user-menu form { margin: 0; }
+        .user-menu button { background: none; border: 0; color: #94a3b8; padding: 0; font-size: 13px; cursor: pointer; }
+        .user-menu button:hover { color: white; }
+        main { max-width: 1400px; margin: auto; padding: 30px; }
+        .panel { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 22px; }
+        .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; margin-bottom: 20px; }
+        .controls label { font-size: 13px; color: #475569; display: flex; flex-direction: column; gap: 7px; }
+        input, select { font: inherit; color: inherit; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 7px; background: white; max-width: 100%; }
+        #search { min-width: 220px; }
+        .summary { color: #64748b; font-size: 14px; margin: 0 0 16px; }
+        .table-container { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; text-align: left; min-width: 780px; }
+        th, td { padding: 13px 10px; border-bottom: 1px solid #e2e8f0; font-size: 14px; }
+        th { color: #475569; background: #f8fafc; font-weight: 600; }
+        .expired { color: #b91c1c; font-weight: 600; }
+        .soon { color: #b45309; font-weight: 600; }
+        .current { color: #15803d; }
+        .notice { margin-top: 15px; color: #64748b; font-size: 13px; line-height: 1.5; }
+        @media (max-width: 760px) {
+            header { flex-wrap: wrap; padding: 18px; gap: 16px; }
+            nav { gap: 14px; }
+            main { padding: 16px; }
+        }
+    </style>
+</head>
+<body>
+<header>
+    <h2>ColdChain</h2>
+    <nav>
+        <a href="/dashboard/">Хранение</a>
+        <a href="/transport/">Транспорт</a>
+        <a href="/medications/" aria-current="page">Препараты</a>
+        {% if request.user.is_staff %}
+            <a href="/admin/">Администрирование</a>
+        {% endif %}
+        <div class="user-menu">
+            <span class="username">{{ request.user.username }}</span>
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                <button type="submit">Выйти</button>
+            </form>
+        </div>
+    </nav>
+</header>
+<main>
+    <h1>Учёт лекарственных препаратов</h1>
+    <section class="panel">
+        <div class="controls">
+            <label>Поиск
+                <input id="search" type="search" placeholder="Название или номер партии">
+            </label>
+            <label>Место хранения
+                <select id="location-filter">
+                    <option value="">Все</option>
+                    <option value="warehouse">Склад</option>
+                    <option value="transport">Транспорт</option>
+                </select>
+            </label>
+            <label>Срок годности
+                <select id="expiration-filter">
+                    <option value="">Все</option>
+                    <option value="current">Более 30 дней</option>
+                    <option value="soon">До 30 дней</option>
+                    <option value="expired">Истёк</option>
+                </select>
+            </label>
+        </div>
+        <p id="inventory-info" class="summary" aria-live="polite">Загрузка данных...</p>
+        <div class="table-container">
+            <table>
+                <thead><tr>
+                    <th>Препарат</th><th>Партия</th><th>Упаковок</th>
+                    <th>Место хранения</th><th>Срок годности</th><th>Статус срока</th>
+                </tr></thead>
+                <tbody id="inventory-body"></tbody>
+            </table>
+        </div>
+        <p class="notice">Статус отражает только зарегистрированную дату окончания срока годности, а не пригодность препарата после температурного нарушения.</p>
+    </section>
+</main>
+<script>
+    const search = document.getElementById("search");
+    const locationFilter = document.getElementById("location-filter");
+    const expirationFilter = document.getElementById("expiration-filter");
+    const info = document.getElementById("inventory-info");
+    const tbody = document.getElementById("inventory-body");
+    let batches = [];
+    let inventoryLoaded = false;
+    let stale = false;
+
+    function displayDate(value) {
+        const [year, month, day] = value.split("-");
+        return day + "." + month + "." + year;
+    }
+
+    function expirationText(batch) {
+        if (batch.expiration_status === "expired") return "Истёк";
+        if (batch.days_remaining === 0) return "Сегодня";
+        return "Осталось " + batch.days_remaining + " дн.";
+    }
+
+    function renderInventory() {
+        if (!inventoryLoaded) return;
+        const term = search.value.trim().toLocaleLowerCase("ru-RU");
+        const visible = batches.filter(batch =>
+            (!term || [batch.name, batch.batch_number, batch.refrigerator_name, batch.vehicle_name || ""]
+                .some(value => String(value).toLocaleLowerCase("ru-RU").includes(term))) &&
+            (!locationFilter.value || batch.location === locationFilter.value) &&
+            (!expirationFilter.value || batch.expiration_status === expirationFilter.value)
+        );
+
+        tbody.replaceChildren();
+        for (const batch of visible) {
+            const row = document.createElement("tr");
+            const place = batch.location === "transport"
+                ? batch.vehicle_name + " / " + batch.refrigerator_name
+                : batch.refrigerator_name;
+            const values = [batch.name, batch.batch_number, batch.quantity ?? "—",
+                place, displayDate(batch.expiration_date), expirationText(batch)];
+            for (const [index, value] of values.entries()) {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                if (index === 5) cell.className = batch.expiration_status;
+                row.appendChild(cell);
+            }
+            tbody.appendChild(row);
+        }
+        if (!visible.length) {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.colSpan = 6;
+            cell.textContent = "Партии не найдены";
+            row.appendChild(cell);
+            tbody.appendChild(row);
+        }
+        info.textContent = "Показано партий: " + visible.length + " из " + batches.length +
+            (stale ? " | Ошибка обновления: данные могут быть устаревшими." : "");
+    }
+
+    async function refresh() {
+        try {
+            const response = await fetch("/api/medications/", {cache: "no-store"});
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            batches = await response.json();
+            stale = false;
+            inventoryLoaded = true;
+            renderInventory();
+        } catch (error) {
+            stale = true;
+            if (inventoryLoaded) renderInventory();
+            else info.textContent = "Не удалось получить список препаратов.";
+            console.error(error);
+        }
+        setTimeout(refresh, 15000);
+    }
+
+    search.addEventListener("input", renderInventory);
+    locationFilter.addEventListener("change", renderInventory);
+    expirationFilter.addEventListener("change", renderInventory);
+    refresh();
+</script>
+</body>
+</html>

@@ -39,7 +39,37 @@
             color: #cbd5e1;
             text-decoration: none;
         }
+        .user-menu {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 5px;
+            padding-left: 24px;
+            border-left: 1px solid #475569;
+        }
 
+        .user-menu .username {
+            color: #ffffff;
+            font-weight: 600;
+            font-size: 15px;
+        }
+
+        .user-menu form {
+            margin: 0;
+        }
+
+        .user-menu button {
+            background: none;
+            border: none;
+            padding: 0;
+            color: #94a3b8;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .user-menu button:hover {
+            color: #ffffff;
+        }
         main {
             max-width: 1400px;
             margin: auto;
@@ -234,6 +264,11 @@
         border: 1px solid #d97706;
     }
 
+        @media (max-width: 760px) {
+            header { flex-wrap: wrap; gap: 16px; padding: 18px; }
+            header nav { flex-wrap: wrap; gap: 14px; }
+            main { padding: 16px; }
+        }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
@@ -246,7 +281,20 @@
     <nav>
         <a href="/dashboard/">Хранение</a>
         <a href="/transport/">Транспорт</a>
-        <a href="/admin/">Администрирование</a>
+        <a href="/medications/">Препараты</a>
+        {% if request.user.is_staff %}
+            <a href="/admin/">Администрирование</a>
+        {% endif %}
+        <div class="user-menu">
+            <span class="username">
+                {{ request.user.username }}
+            </span>
+
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                <button type="submit">Выйти</button>
+            </form>
+        </div>
     </nav>
 </header>
 

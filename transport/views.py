@@ -15,7 +15,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from warehouse.models import Incident
 from warehouse.views import OFFLINE_TIMEOUT_SECONDS
 
-from .models import Vehicle, Trip, GPSLog
+from .models import Vehicle, Trip, GPSLog, Geofence, GeofenceVisit
+from .geofences import register_geofence_observation, GPS_GAP_SECONDS
 from .serializers import GPSInputSerializer
 
 
@@ -42,7 +43,8 @@ class GPSReceiver(APIView):
 
         trip = Trip.objects.select_for_update().filter(
             vehicle=vehicle,
-            finished_at__isnull=True
+            finished_at__isnull=True,
+            started_at__lte=timezone.now(),
         ).first()
 
         if trip is None:
@@ -51,11 +53,12 @@ class GPSReceiver(APIView):
                 status=409
             )
 
-        GPSLog.objects.create(
+        gps = GPSLog.objects.create(
             trip=trip,
             latitude=data["latitude"],
             longitude=data["longitude"]
         )
+        register_geofence_observation(trip, gps)
 
         return Response({"status": "ok"})
 
@@ -63,7 +66,7 @@ def get_trip_incidents(trip):
     gps = GPSLog.objects.filter(
         trip=trip,
         recorded_at__lte=OuterRef("created_at"),
-        recorded_at__gte=OuterRef("created_at") - timedelta(seconds=90)
+        recorded_at__gte=OuterRef("created_at") - timedelta(seconds=GPS_GAP_SECONDS)
     ).order_by("-recorded_at", "-id")
 
     incidents = Incident.objects.filter(
@@ -89,6 +92,40 @@ def get_trip_incidents(trip):
         "latitude",
         "longitude"
     ))
+
+def get_trip_geofence_visits(trip):
+    now = timezone.now()
+    result = []
+    for visit in trip.geofence_visits.all():
+        status = visit.end_reason if visit.ended_at else (
+            "gps_stale" if (now - visit.last_inside_at).total_seconds() >= GPS_GAP_SECONDS
+            else "inside"
+        )
+        result.append({
+            "id": visit.id,
+            "geofence_id": visit.geofence_id,
+            "name": visit.zone_name,
+            "latitude": visit.zone_latitude,
+            "longitude": visit.zone_longitude,
+            "radius_m": visit.zone_radius_m,
+            "entered_at": visit.entered_at,
+            "last_inside_at": visit.last_inside_at,
+            "ended_at": visit.ended_at,
+            "exited_at": visit.ended_at if visit.end_reason == GeofenceVisit.EndReason.EXIT else None,
+            "duration_seconds": visit.duration_seconds,
+            "status": status,
+        })
+    return result
+
+
+class GeofenceList(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(list(Geofence.objects.filter(is_active=True).values(
+            "id", "name", "latitude", "longitude", "radius_m"
+        )))
+
 
 class TripTrajectory(APIView):
     permission_classes = [IsAuthenticated]
@@ -145,7 +182,33 @@ class TripTrajectory(APIView):
             "geometry": json.loads(geometry) if geometry else None,
             "distance_km": round(distance / 1000, 2) if distance else 0,
             "incidents": get_trip_incidents(trip),
+            "geofence_visits": get_trip_geofence_visits(trip),
         })
+
+class TripList(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        trips = Trip.objects.select_related(
+            "vehicle"
+        ).order_by("-started_at", "-id")
+
+        result = [
+            {
+                "id": trip.id,
+                "vehicle_id": trip.vehicle_id,
+                "vehicle_name": trip.vehicle.name,
+                "registration_number": trip.vehicle.registration_number,
+                "origin": trip.origin,
+                "destination": trip.destination,
+                "started_at": trip.started_at,
+                "finished_at": trip.finished_at,
+                "is_finished": trip.finished_at is not None,
+            }
+            for trip in trips
+        ]
+
+        return Response(result)
 
 class VehicleList(APIView):
     permission_classes = [IsAuthenticated]
@@ -172,7 +235,8 @@ class VehicleList(APIView):
             fridge = vehicle.refrigerator
 
             trip = vehicle.trips.filter(
-                finished_at__isnull=True
+                finished_at__isnull=True,
+                started_at__lte=now,
             ).first()
 
             gps = GPSLog.objects.filter(
@@ -221,14 +285,20 @@ class VehicleList(APIView):
 
                 "trip_id": trip.id if trip else None,
                 "origin": trip.origin if trip else None,
-                "destination": trip.destination if trip else None
+                "destination": trip.destination if trip else None,
+                "current_geofences": list(
+                    trip.geofence_visits.filter(
+                        ended_at__isnull=True, geofence__is_active=True,
+                        last_inside_at__gte=now - timedelta(seconds=GPS_GAP_SECONDS),
+                    ).values_list("zone_name", flat=True)
+                ) if trip and gps_online else [],
             })
 
 
 
         return Response(result)
 
-@login_required(login_url="/admin/login/")
+@login_required
 def transport_dashboard(request):
     response = render(request, "transport/dashboard.html")
     response["Referrer-Policy"] = "strict-origin-when-cross-origin"

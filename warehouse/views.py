@@ -1,5 +1,6 @@
 
 from decimal import Decimal
+from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
@@ -7,18 +8,21 @@ from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 
-from .models import Refrigerator, TemperatureLog, Incident
+from .models import Refrigerator, TemperatureLog, Incident, Medication
 from .serializers import TelemeryInputSerializer
 
 OFFLINE_TIMEOUT_SECONDS = 90
 
 class TelemetryReceiver(APIView):
     """Принимает телеметрию и регистрирует нарушения."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []  # Контроллеры авторизуются токеном устройства.
 
     @transaction.atomic
     def post(self, request):
@@ -51,6 +55,11 @@ class TelemetryReceiver(APIView):
         new_temp = data["temperature"]
         new_door = data["is_door_closed"]
         new_humidity = data.get("humidity")
+
+        # После разрыва связи нельзя считать неподтверждённое нарушение непрерывным.
+        if (fridge.last_seen_at is None or
+                (now - fridge.last_seen_at).total_seconds() >= OFFLINE_TIMEOUT_SECONDS):
+            fridge.bad_since = None
 
         # 3. Обновление актуального состояния
         fridge.last_seen_at = now
@@ -177,7 +186,9 @@ class RefrigeratorList(APIView):
             recovered_at__isnull=True
         )
 
-        refrigerators = Refrigerator.objects.annotate(
+        refrigerators = Refrigerator.objects.filter(
+            transport_vehicle__isnull=True
+        ).annotate(
             has_active_incident=Exists(active_incidents)
         ).order_by("id")
 
@@ -245,7 +256,9 @@ class IncidentList(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        incidents = Incident.objects.select_related(
+        incidents = Incident.objects.filter(
+            refrigerator__transport_vehicle__isnull=True
+        ).select_related(
             "refrigerator"
         ).order_by("-created_at", "-id")[:200]
 
@@ -253,14 +266,13 @@ class IncidentList(APIView):
 
         for incident in incidents:
 
-            if incident.is_resolved:
-                incident_status = "resolved"
-
-            elif incident.recovered_at is not None:
-                incident_status = "recovered"
-
-            else:
+            # Ручная отметка не подтверждает, что условия хранения восстановились.
+            if incident.recovered_at is None:
                 incident_status = "active"
+            elif incident.is_resolved:
+                incident_status = "resolved"
+            else:
+                incident_status = "recovered"
 
             result.append({
                 "id": incident.id,
@@ -276,6 +288,41 @@ class IncidentList(APIView):
 
         return Response(result)
 
-@login_required(login_url="/admin/login/")
+@login_required
 def dashboard(request):
     return render(request, "warehouse/dashboard.html")
+
+class MedicationList(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        today = timezone.localdate()
+        batches = Medication.objects.select_related(
+            "refrigerator", "refrigerator__transport_vehicle"
+        ).order_by("expiration_date", "name", "id")
+        result = []
+        for batch in batches:
+            vehicle = getattr(batch.refrigerator, "transport_vehicle", None)
+            remaining = (batch.expiration_date - today).days
+            result.append({
+                "id": batch.id,
+                "name": batch.name,
+                "batch_number": batch.batch_number,
+                "expiration_date": batch.expiration_date,
+                "quantity": batch.quantity,
+                "refrigerator_name": batch.refrigerator.name,
+                "location": "transport" if vehicle else "warehouse",
+                "vehicle_name": vehicle.name if vehicle else None,
+                "days_remaining": remaining,
+                "expiration_status": (
+                    "expired" if remaining < 0
+                    else "soon" if remaining <= 30
+                    else "current"
+                ),
+            })
+        return Response(result)
+
+
+@login_required
+def medications_dashboard(request):
+    return render(request, "warehouse/medications.html")

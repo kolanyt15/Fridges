@@ -38,7 +38,37 @@
         header h2 {
             margin: 0;
         }
+        .user-menu {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 5px;
+            padding-left: 24px;
+            border-left: 1px solid #475569;
+        }
 
+        .user-menu .username {
+            color: #ffffff;
+            font-weight: 600;
+            font-size: 15px;
+        }
+
+        .user-menu form {
+            margin: 0;
+        }
+
+        .user-menu button {
+            background: none;
+            border: none;
+            padding: 0;
+            color: #94a3b8;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .user-menu button:hover {
+            color: #ffffff;
+        }
         nav {
             display: flex;
             gap: 24px;
@@ -142,6 +172,34 @@
                 height: 500px;
             }
         }
+        @media (max-width: 760px) {
+            header { flex-wrap: wrap; gap: 16px; padding: 18px; }
+            header nav { flex-wrap: wrap; gap: 14px; }
+            main { padding: 16px; }
+        }
+        .transport-tools {
+            display: flex; align-items: center; flex-wrap: wrap;
+            gap: 12px; margin: 12px 0; color: #475569; font-size: 13px;
+        }
+        .transport-tools input[type="password"] {
+            border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px;
+        }
+        .visit-panel {
+            background: white; border: 1px solid #e2e8f0;
+            border-radius: 12px; margin-top: 20px; padding: 18px;
+        }
+        .visit-panel h2 { margin: 0 0 12px; }
+        .visit-scroll { overflow-x: auto; }
+        .visit-panel table { width: 100%; min-width: 760px; border-collapse: collapse; }
+        .visit-panel th, .visit-panel td {
+            text-align: left; padding: 12px 8px; border-bottom: 1px solid #e2e8f0;
+            font-size: 13px;
+        }
+        .visit-panel th { background: #f8fafc; color: #475569; }
+        #visits-info, #zones-info { color: #64748b; font-size: 13px; }
+        .visit-exit { color: #15803d; }
+        .visit-inside { color: #0369a1; font-weight: 600; }
+        .visit-gap { color: #b45309; }
     </style>
 </head>
 
@@ -153,7 +211,20 @@
     <nav>
         <a href="/dashboard/">Хранение</a>
         <a href="/transport/">Транспорт</a>
-        <a href="/admin/">Администрирование</a>
+        <a href="/medications/">Препараты</a>
+        {% if request.user.is_staff %}
+            <a href="/admin/">Администрирование</a>
+        {% endif %}
+        <div class="user-menu">
+            <span class="username">
+                {{ request.user.username }}
+            </span>
+
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                <button type="submit">Выйти</button>
+            </form>
+        </div>
     </nav>
 </header>
 
@@ -161,6 +232,21 @@
     <h1>Мониторинг транспорта</h1>
     <p id="update-info">Загрузка данных...</p>
     <p id="route-info"></p>
+    <div style="margin: 15px 0;">
+        <label for="trip-history">Режим просмотра:</label>
+
+        <select id="trip-history" style="
+            padding: 10px 15px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            background: white;
+            font-size: 14px;
+            max-width: 100%;
+        ">
+            <option value="">Текущие рейсы</option>
+        </select>
+        <span id="history-info" style="color: #64748b; font-size: 13px;"></span>
+    </div>
     <div class="workspace">
         <aside class="sidebar">
             <h2>Грузовики</h2>
@@ -169,6 +255,34 @@
 
         <div id="map"></div>
     </div>
+    <div class="transport-tools">
+        <span style="color: #0e7490;">◯ Геозона</span>
+        <span style="color: #0284c7;">━ Траектория</span>
+        <span style="color: #dc2626;">● Инцидент</span>
+        <span id="zones-info"></span>
+    </div>
+    {% if request.user.is_staff %}
+    <div class="transport-tools">
+        <label><input id="gps-test-enabled" type="checkbox"> Ручной тест GPS</label>
+        <input id="gps-test-token" type="password" placeholder="Токен тестового устройства"
+               autocomplete="off" aria-label="Токен тестового устройства">
+        <span>При включении клик по карте формирует JSON для тестового запроса.</span>
+    </div>
+    {% endif %}
+    <section class="visit-panel">
+        <h2>Посещения геозон</h2>
+        <p id="visits-info">Выберите рейс.</p>
+        <div class="visit-scroll">
+            <table>
+                <thead><tr>
+                    <th>Геозона</th><th>Въезд (наблюдение)</th>
+                    <th>Выезд (наблюдение)</th><th>Время в зоне</th><th>Состояние</th>
+                </tr></thead>
+                <tbody id="visits-body"></tbody>
+            </table>
+        </div>
+        <small style="color:#64748b;">Время рассчитано по полученным GPS-пакетам. При потере связи или завершении рейса без выезда показывается только наблюдавшийся интервал.</small>
+    </section>
 </main>
 
 <script>
@@ -187,8 +301,11 @@
     let testPoint = null;
 
     map.on("click", function (event) {
+        if (historyTripId !== null ||
+            !document.getElementById("gps-test-enabled")?.checked) return;
+
         const data = {
-            token: "truck_001",
+            token: document.getElementById("gps-test-token")?.value.trim() || "YOUR_DEVICE_TOKEN",
             latitude: Number(event.latlng.lat.toFixed(6)),
             longitude: Number(event.latlng.lng.toFixed(6))
         };
@@ -200,7 +317,8 @@
         testPoint = L.circleMarker(event.latlng, {
             radius: 7,
             color: "#d97706",
-            fillOpacity: 0.8
+            fillOpacity: 0.8,
+            bubblingMouseEvents: false
         }).addTo(map);
 
         const textarea = document.createElement("textarea");
@@ -226,6 +344,121 @@
     const markers = new Map();
 
     let initialPositionSet = false;
+    let historyTripId = null;
+    let lastVehicles = [];
+    let historyRequestId = 0;
+    const historySelect = document.getElementById("trip-history");
+    const historyInfo = document.getElementById("history-info");
+
+    map.createPane("geofencePane");
+    map.getPane("geofencePane").style.zIndex = "390";
+    const zoneLayer = L.layerGroup().addTo(map);
+    let liveZones = [];
+    let zoneSignature = null;
+
+    function displayZones(zones) {
+        const unique = new Map();
+        for (const zone of zones) {
+            const key = [zone.name, zone.latitude, zone.longitude, zone.radius_m].join("|");
+            unique.set(key, zone);
+        }
+        const items = Array.from(unique.values());
+        const signature = JSON.stringify(items.map(zone =>
+            [zone.name, zone.latitude, zone.longitude, zone.radius_m]));
+        document.getElementById("zones-info").textContent =
+            (historyTripId !== null ? "Исторические зоны: " : "Активные зоны: ") + items.length;
+
+        if (signature === zoneSignature) return;
+        zoneSignature = signature;
+        zoneLayer.clearLayers();
+
+        for (const zone of items) {
+            const tooltip = document.createElement("span");
+            tooltip.textContent = zone.name + " (" + zone.radius_m + " м)";
+            L.circle([zone.latitude, zone.longitude], {
+                radius: zone.radius_m,
+                pane: "geofencePane",
+                color: "#0e7490",
+                fillColor: "#22d3ee",
+                fillOpacity: 0.13,
+                weight: 2,
+                dashArray: "6 4",
+            }).bindTooltip(tooltip).addTo(zoneLayer);
+        }
+    }
+
+    async function refreshGeofences() {
+        try {
+            const response = await fetch("/api/transport/geofences/", {cache: "no-store"});
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            liveZones = await response.json();
+            if (historyTripId === null) displayZones(liveZones);
+        } catch (error) {
+            if (historyTripId === null) {
+                document.getElementById("zones-info").textContent =
+                    "Не удалось обновить геозоны";
+            }
+            console.error(error);
+        }
+    }
+
+    const visitStatus = {
+        inside: "Внутри зоны",
+        exit: "Выезд зарегистрирован",
+        gap: "Связь потеряна",
+        gps_stale: "GPS-данные устарели",
+        trip_finished: "Рейс завершён без выезда",
+        zone_disabled: "Зона отключена или изменена",
+    };
+
+    function visitDate(value) {
+        return value ? new Date(value).toLocaleString("ru-RU") : "—";
+    }
+
+    function visitDuration(seconds) {
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        return (hours ? hours + " ч " : "") + minutes + " мин " + seconds % 60 + " с";
+    }
+
+    function renderVisits(visits, message = "") {
+        const body = document.getElementById("visits-body");
+        document.getElementById("visits-info").textContent =
+            message || ("Посещений: " + visits.length);
+        body.replaceChildren();
+        for (const visit of visits) {
+            const row = document.createElement("tr");
+            const values = [
+                visit.name, visitDate(visit.entered_at), visitDate(visit.exited_at),
+                visitDuration(visit.duration_seconds),
+                visitStatus[visit.status] || "Неизвестно"
+            ];
+            for (const [index, value] of values.entries()) {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                if (index === 4) cell.className = "visit-" + visit.status;
+                row.appendChild(cell);
+            }
+            body.appendChild(row);
+        }
+    }
+
+    function syncLiveMarkers() {
+        for (const marker of markers.values()) {
+            if (historyTripId === null) {
+                if (!map.hasLayer(marker)) marker.addTo(map);
+            } else {
+                marker.remove();
+            }
+        }
+    }
+
+    function returnToLiveMode() {
+        historyTripId = null;
+        historySelect.value = "";
+        syncLiveMarkers();
+        displayZones(liveZones);
+    }
 
     function getStatus(vehicle) {
         return statuses[vehicle.status] || statuses.offline;
@@ -309,6 +542,10 @@
 
         addText(popup, "p", getGPSStatus(vehicle));
 
+        if (vehicle.current_geofences?.length) {
+            addText(popup, "p", "В зоне: " + vehicle.current_geofences.join(", "));
+        }
+
         addText(popup, "p",
             vehicle.trip_id !== null
                 ? vehicle.origin + " → " + vehicle.destination
@@ -344,7 +581,7 @@
         if (!marker) {
             marker = L.marker(position, {
                 icon: createTruckIcon(vehicle)
-            }).addTo(map);
+            });
 
             marker.bindPopup(createPopup(vehicle));
 
@@ -388,8 +625,12 @@
                     : "Нет активного рейса");
 
             addText(card, "p", getGPSStatus(vehicle));
+            if (vehicle.current_geofences?.length) {
+                addText(card, "p", "В зоне: " + vehicle.current_geofences.join(", "));
+            }
 
             card.addEventListener("click", () => {
+                returnToLiveMode();
                 selectedVehicleId = vehicle.id;
 
                 const marker = markers.get(vehicle.id);
@@ -416,7 +657,10 @@
             }
         }
 
-        if (!initialPositionSet && markers.size > 0) {
+        syncLiveMarkers();
+
+        if (historyTripId === null &&
+            !initialPositionSet && markers.size > 0) {
             const positions = Array.from(
                 markers.values(),
                 marker => marker.getLatLng()
@@ -436,7 +680,99 @@
     let routeRequestId = 0;
     let displayedTripId = null;
 
-    async function loadRoute(tripId) {
+    async function loadTripHistory() {
+        const requestId = ++historyRequestId;
+
+        try {
+            const response = await fetch(
+                "/api/transport/trips/",
+                {cache: "no-store"}
+            );
+
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status);
+            }
+
+            const trips = await response.json();
+
+            if (requestId !== historyRequestId) return;
+
+            const completed = trips.filter(trip => trip.is_finished);
+            const options = [new Option("Текущие рейсы", "")];
+
+            for (const trip of completed) {
+                const date = new Date(trip.started_at)
+                    .toLocaleDateString("ru-RU");
+
+                options.push(new Option(
+                    trip.vehicle_name + " | " +
+                    trip.origin + " → " +
+                    trip.destination + " | " + date,
+                    String(trip.id)
+                ));
+            }
+
+            historySelect.replaceChildren(...options);
+            historyInfo.textContent = completed.length
+                ? ""
+                : "Завершённых рейсов пока нет";
+
+            if (historyTripId !== null &&
+                completed.some(trip => Number(trip.id) === historyTripId)) {
+                historySelect.value = String(historyTripId);
+            } else if (historyTripId !== null) {
+                returnToLiveMode();
+                await showLiveRoute(true);
+            }
+        } catch (error) {
+            if (requestId === historyRequestId) {
+                historyInfo.textContent = "Не удалось загрузить историю рейсов";
+                console.error(error);
+            }
+        }
+    }
+
+    historySelect.addEventListener("focus", loadTripHistory);
+
+    historySelect.addEventListener("change", async function () {
+        if (!this.value) {
+            returnToLiveMode();
+            await showLiveRoute(true);
+            return;
+        }
+
+        historyTripId = Number(this.value);
+        syncLiveMarkers();
+        displayZones([]);
+
+        if (testPoint) {
+            map.removeLayer(testPoint);
+            testPoint = null;
+        }
+
+        await loadRoute(historyTripId, true);
+    });
+
+    async function showLiveRoute(fit = false) {
+        if (historyTripId !== null) return;
+
+        let selected = lastVehicles.find(
+            v => v.id === selectedVehicleId
+        );
+
+        if (!selected) {
+            selected = lastVehicles.find(v => v.trip_id != null);
+            selectedVehicleId = selected ? selected.id : null;
+        }
+
+        if (fit && selected && markers.has(selected.id)) {
+            map.setView(markers.get(selected.id).getLatLng(), 12);
+        }
+
+        await loadRoute(selected ? selected.trip_id : null, fit);
+    }
+
+    async function loadRoute(tripId, fit = false) {
         const requestId = ++routeRequestId;
         const info = document.getElementById("route-info");
 
@@ -447,6 +783,7 @@
             }
 
             displayedTripId = tripId;
+            renderVisits([], tripId == null ? "Выберите рейс." : "Загрузка посещений...");
             info.textContent = tripId == null
                 ? ""
                 : "Загрузка маршрута...";
@@ -520,7 +857,8 @@
                             color: "#ffffff",
                             weight: 2,
                             fillColor: "#dc2626",
-                            fillOpacity: 1
+                            fillOpacity: 1,
+                            bubblingMouseEvents: false
                         }
                     );
 
@@ -530,22 +868,47 @@
                 }
             }
 
-            info.textContent =
-                "Пройдено приблизительно: " +
-                data.distance_km + " км | GPS-точек: " +
-                data.point_count;
+            if (fit && routeLayer) {
+                const bounds = routeLayer.getBounds();
+
+                if (bounds.isValid()) {
+                    map.fitBounds(bounds, {
+                        padding: [40, 40],
+                        maxZoom: 15
+                    });
+                }
+            }
+
+            const visits = data.geofence_visits || [];
+            renderVisits(visits, visits.length ? "" : "Посещения геозон не зарегистрированы.");
+            if (historyTripId !== null) displayZones(visits);
+
+            const mode = historyTripId !== null
+                ? "Архивный рейс | "
+                : "";
+
+            info.textContent = mode + (
+                data.geometry
+                    ? "Пройдено приблизительно: " +
+                      data.distance_km + " км | GPS-точек: " +
+                      data.point_count
+                    : "Нет GPS-данных для построения траектории"
+            );
 
         } catch (error) {
             if (requestId === routeRequestId) {
                 info.textContent = routeLayer
                     ? "Ошибка обновления маршрута. Данные могут быть устаревшими."
                     : "Ошибка загрузки маршрута";
+                document.getElementById("visits-info").textContent =
+                    "Ошибка обновления посещений. Данные могут быть устаревшими.";
                 console.error(error);
             }
         }
     }
 
     async function refresh() {
+        await refreshGeofences();
         try {
             const response = await fetch(
                 "/api/transport/vehicles/",
@@ -558,27 +921,11 @@
 
             const vehicles = await response.json();
 
+            lastVehicles = vehicles;
             renderVehicles(vehicles);
-            if (selectedVehicleId === null) {
-                const activeVehicle = vehicles.find(
-                    v => v.trip_id != null
-                );
 
-                if (activeVehicle) {
-                    selectedVehicleId = activeVehicle.id;
-                }
-            }
-            if (selectedVehicleId !== null) {
-                const selected = vehicles.find(
-                    v => v.id === selectedVehicleId
-                );
-
-                if (selected) {
-                    await loadRoute(selected.trip_id);
-                } else {
-                    selectedVehicleId = null;
-                    await loadRoute(null);
-                }
+            if (historyTripId === null) {
+                await showLiveRoute();
             }
 
             document.getElementById("update-info").textContent =
@@ -596,6 +943,7 @@
         setTimeout(refresh, 5000);
     }
 
+    loadTripHistory();
     refresh();
 </script>
 

@@ -9,13 +9,24 @@ load_dotenv(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-ud8xjfe#eyh$yhn0f299%6(sd^dhe91oo)!1015g&@)iz5!n)v'
+# Локальная разработка. Для развёртывания задайте секрет и разрешённые хосты в .env.
+DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() in {"1", "true", "yes"}
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
+if not SECRET_KEY:
+    if not DEBUG:
+        raise RuntimeError("При DJANGO_DEBUG=false требуется DJANGO_SECRET_KEY")
+    # Случайный ключ сохраняется локально между перезапусками.
+    from django.core.management.utils import get_random_secret_key
+    secret_path = BASE_DIR / ".django-secret-key"
+    if not secret_path.exists():
+        secret_path.write_text(get_random_secret_key(), encoding="utf-8")
+    SECRET_KEY = secret_path.read_text(encoding="utf-8").strip()
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
-
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [
+    host.strip() for host in os.getenv(
+        "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]"
+    ).split(",") if host.strip()
+]
 
 
 # Application definition
@@ -70,7 +81,7 @@ DATABASES = {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': 'fridges',
         'USER': 'fridges_user',
-        'PASSWORD': os.environ["DB_PASSWORD"],
+        'PASSWORD': os.getenv('DB_PASSWORD', ''),
         'HOST': '127.0.0.1',
         'PORT': '5433',
     }
@@ -101,7 +112,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = os.getenv('DJANGO_TIME_ZONE', 'Europe/Minsk')
 
 USE_I18N = True
 
@@ -121,4 +132,13 @@ MAILERS = {
     'default': {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
+}
+
+LOGIN_URL = "/login/"
+LOGIN_REDIRECT_URL = "/dashboard/"
+LOGOUT_REDIRECT_URL = "/login/"
+
+# Эндпоинты устройств имеют собственную авторизацию по токену.
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
 }

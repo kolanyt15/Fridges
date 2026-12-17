@@ -131,8 +131,8 @@ class Geofence(models.Model):
     is_active = models.BooleanField(default=True, verbose_name="Зона активна")
 
     class Meta:
-        verbose_name = "Геозона"
-        verbose_name_plural = "Геозоны"
+        verbose_name = "Geofence"
+        verbose_name_plural = "Geofence"
         ordering = ["name", "id"]
         constraints = [
             models.CheckConstraint(
@@ -176,8 +176,8 @@ class GeofenceVisit(models.Model):
 
     class Meta:
         ordering = ["entered_at", "id"]
-        verbose_name = "Посещение геозоны"
-        verbose_name_plural = "Посещения геозон"
+        verbose_name = "Geofence visit"
+        verbose_name_plural = "Geofence visit"
         constraints = [
             models.UniqueConstraint(
                 fields=["trip", "geofence"], condition=Q(ended_at__isnull=True),
